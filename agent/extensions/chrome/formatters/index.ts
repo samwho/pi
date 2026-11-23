@@ -5,6 +5,8 @@ import knowledge from "./knowledge.ts";
 import research from "./research.ts";
 import toolbox from "./toolbox.ts";
 import grafana from "./grafana.ts";
+import browser from "./browser.ts";
+import webSearch from "./web-search.ts";
 import type { ToolFormatter } from "./types.ts";
 export type { ToolFormatter } from "./types.ts";
 
@@ -17,6 +19,8 @@ const formatters: ToolFormatter[] = [
 	...research,
 	...toolbox,
 	...grafana,
+	...browser,
+	webSearch,
 ];
 const normalise = (name: string) => name.replace(/-/g, "_");
 const registry = new Map<string, ToolFormatter>();

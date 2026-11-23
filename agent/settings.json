@@ -1,9 +1,9 @@
 {
-  "lastChangelogVersion": "1.4.0",
+  "lastChangelogVersion": "1.6.0",
   "theme": "dark",
   "quietStartup": true,
-  "defaultProvider": "openai",
-  "defaultModel": "gpt-6.1-sol",
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.2-sol",
   "defaultThinkingLevel": "medium",
   "tuiMode": "fullscreen",
   "fullscreenScrollbar": "hidden",
@@ -11,7 +11,7 @@
   "defaultProjectTrust": "ask",
   "showCacheMissNotices": true,
   "pi-gpt-fast-mode": {
-    "enabled": false
+    "enabled": true
   },
   "terminal": {
     "showTerminalProgress": true

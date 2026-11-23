@@ -17,15 +17,15 @@ across four sessions, before validation. Counts include nested calls and exclude
 tool discovery, prose, and script mentions. All seven observed methods have
 formatters:
 
-| Method | Calls |
-| --- | ---: |
-| `query_prometheus` | 94 |
-| `search_dashboards` | 12 |
-| `list_prometheus_label_names` | 7 |
-| `list_prometheus_metric_names` | 5 |
-| `get_dashboard_property` | 5 |
-| `list_datasources` | 3 |
-| `get_dashboard_panel_queries` | 1 |
+| Method                         | Calls |
+| ------------------------------ | ----: |
+| `query_prometheus`             |    94 |
+| `search_dashboards`            |    12 |
+| `list_prometheus_label_names`  |     7 |
+| `list_prometheus_metric_names` |     5 |
+| `get_dashboard_property`       |     5 |
+| `list_datasources`             |     3 |
+| `get_dashboard_panel_queries`  |     1 |
 
 PromQL headings show the expression with string literals masked, the query
 mode, and the time window. Recognized results show series and sample counts.
@@ -38,6 +38,41 @@ estimate; raw values, panel query payloads, and URLs stay in the expanded view.
 ✓ grafana dashboards queue · starred · 4 dashboards · more available
 ✓ grafana dashboard property $.panels[*].title · ops-overview · ~42 tokens
 ```
+
+## Atuin follow-up (2026-11-19)
+
+Reviewed the 29 preceding threads returned by Atuin MCP, spanning Nov 17–19.
+Atuin abridges tool batches and script bodies, so the matching local Pi session
+records supplied exact tool names and counts. These counts include direct and
+nested invocations, deduplicated by tool name and call ID; they exclude tool
+discovery and names mentioned in prose or scripts. All ten gaps now have formatters:
+
+| Tool                                            | Calls |
+| ----------------------------------------------- | ----: |
+| `web_search`                                    |    41 |
+| `mcp__grafana__query_loki_logs`                 |    20 |
+| `mcp__laravel_cloud__list_commands`             |     3 |
+| `mcp__chrome_devtools__evaluate_script`         |     3 |
+| `mcp__chrome_devtools__performance_stop_trace`  |     2 |
+| `mcp__chrome_devtools__performance_start_trace` |     1 |
+| `mcp__chrome_devtools__new_page`                |     1 |
+| `mcp__grafana__list_prometheus_metric_metadata` |     1 |
+| `mcp__linear__list_projects`                    |     1 |
+| `mcp__linear__get_status_updates`               |     1 |
+
+Illustrative output:
+
+```text
+✓ web search Pi renderer docs · 1 supplied URL · 3 sources · ~540 tokens
+✓ grafana Loki {app="…"} · range · now-30m → now · compact · 8 lines · 2 streams
+✓ browser stop trace tab 2 · recorded · trace saved
+✓ cloud commands env #12345678 · page 2 · 5 commands · more available
+✓ linear projects team:Platform · 2 projects
+```
+
+Browser headings omit full URLs, script bodies and file paths. Loki shows a
+masked selector rather than log filters or returned values. No historical calls
+were replayed to validate the renderers.
 
 ## Connections
 

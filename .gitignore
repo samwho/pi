@@ -4,6 +4,8 @@ agent/pi-pretty
 # Credentials and private configuration
 agent/auth.json
 agent/trust.json
+# Machine-local MCP servers; use agent/mcp.example.json as a template.
+agent/mcp.json
 agent/mcp-credentials/
 agent/mcp-auth.json
 

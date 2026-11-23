@@ -31,6 +31,7 @@ export default function subscriptionUsage(pi: ExtensionAPI): void {
 			unavailable();
 			return;
 		}
+		if (!cached) emit({ v: 1, status: "loading" });
 		const key = `${ctx.model?.provider}/${ctx.model?.id}`;
 		const operation = new AbortController();
 		controller = operation;
@@ -61,12 +62,18 @@ export default function subscriptionUsage(pi: ExtensionAPI): void {
 				emit(cached.status);
 				return;
 			}
-			cached = undefined;
-			unavailable();
+			// Keep the last result visible while refreshing the same account.
+			if (cached && (cached.fingerprint !== auth.fingerprint || cached.model !== key)) {
+				cached = undefined;
+				unavailable();
+				emit({ v: 1, status: "loading" });
+			}
 			const status = await Promise.race([queryUsage(auth, operation.signal), aborted]);
 			const checked = await Promise.race([resolveAuth(ctx), aborted]);
 			if (!current() || operation.signal.aborted) return;
 			if (checked?.fingerprint !== auth.fingerprint) {
+				cached = undefined;
+				unavailable();
 				retryMs = RETRY_MS;
 				return;
 			}
@@ -74,9 +81,8 @@ export default function subscriptionUsage(pi: ExtensionAPI): void {
 			emit(status);
 		} catch {
 			if (!current()) return;
-			cached = undefined;
 			retryMs = RETRY_MS;
-			unavailable();
+			if (!cached) unavailable();
 		} finally {
 			clearTimeout(deadline);
 			operation.signal.removeEventListener("abort", abortListener!);

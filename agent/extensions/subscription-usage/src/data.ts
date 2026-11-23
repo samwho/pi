@@ -3,7 +3,7 @@ export type UsageWindow = { kind: "hourly" | "weekly"; usedPercent: number; rese
 export type ResetCredits = { availableResets: number; nextResetExpiresAt?: number };
 export type UsageStatus =
 	| ({ v: 1; status: "ready"; windows: UsageWindow[] } & Partial<ResetCredits>)
-	| { v: 1; status: "unavailable" };
+	| { v: 1; status: "loading" | "unavailable" };
 
 export function object(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" && !Array.isArray(value)

@@ -1,6 +1,7 @@
 // Runtime-auth and origin checks adapted from @narumitw/pi-usage (MIT).
 import { createHmac, randomBytes } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isOpenAIProvider } from "../../shared/openai.ts";
 import {
 	accountId,
 	object,
@@ -19,7 +20,7 @@ type Model = NonNullable<ExtensionContext["model"]>;
 export type UsageAuth = { headers: Record<string, string>; clientId?: string; fingerprint: string };
 
 export function supportsUsage(model: Model | undefined): boolean {
-	return model?.provider === "openai" || model?.provider === "openai-codex";
+	return isOpenAIProvider(model?.provider);
 }
 
 function officialOrigin(url: string | undefined, provider: string): boolean {

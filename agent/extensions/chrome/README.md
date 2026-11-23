@@ -161,12 +161,14 @@ nested calls retain their useful names and outcomes after reload.
 The modules cover the tool names found in the history audits:
 
 - `cloud.ts`: Laravel Cloud and its separately labelled personal connection.
-- `knowledge.ts`: Linear issues and Notion search/read/update/create/access.
+- `knowledge.ts`: Linear issues, projects and status updates; Notion search/read/update/create/access.
 - `research.ts`: Drew document search/read and Atuin history/thread/output tools.
 - `slack-search.ts`, `slack-read.ts`: Slack search, threads, and files.
 - `toolbox.ts`: management discovery, calls, and explicit validation-only display.
-- `grafana.ts`: PromQL, dashboard search and inspection, metric/label discovery,
+- `grafana.ts`: PromQL, Loki, dashboard search and inspection, metric/label discovery,
   and datasources.
+- `browser.ts`: Chrome DevTools tab creation, JavaScript evaluation and performance traces.
+- `web-search.ts`: web search queries, supplied URL counts, and source/output estimates.
 - `shared.ts`: conservative payload decoding, returned-item counts, pagination,
   safe resource references, and secret-safe changed-field labels.
 

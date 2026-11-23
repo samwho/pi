@@ -2,33 +2,30 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isOpenAIProvider } from "./shared/openai.ts";
 
-export const FAST_COST_MULTIPLIER = 2.5;
 const CONFIG_FIELD = "pi-gpt-fast-mode";
+// OpenAI accepts priority as an alias for Fast.
 const FAST_SERVICE_TIER = "priority";
+const GPT_62_FAST_MODEL_IDS = new Set(["gpt-6.2-astra", "gpt-6.2-sol"]);
 
-const SUPPORTED_MODELS = new Set([
-	"openai/gpt-5.4",
-	"openai/gpt-5.4-mini",
-	"openai/gpt-5.5",
-	"openai/gpt-5.6",
-	"openai/gpt-5.6-sol",
-	"openai/gpt-5.6-terra",
-	"openai/gpt-5.6-luna",
-	"openai/gpt-6-luna",
-	"openai/gpt-6-sol",
-	"openai/gpt-6.1-sol",
-	"openai-codex/gpt-5.4",
-	"openai-codex/gpt-5.4-mini",
-	"openai-codex/gpt-5.5",
-	"openai-codex/gpt-5.6",
-	"openai-codex/gpt-5.6-sol",
-	"openai-codex/gpt-5.6-terra",
-	"openai-codex/gpt-5.6-luna",
-	"openai-codex/gpt-6-luna",
-	"openai-codex/gpt-6-sol",
-	"openai-codex/gpt-6.1-sol",
+const SUPPORTED_MODEL_IDS = new Set([
+	"gpt-5.4",
+	"gpt-5.4-mini",
+	"gpt-5.5",
+	"gpt-5.6",
+	"gpt-5.6-sol",
+	"gpt-5.6-terra",
+	"gpt-5.6-luna",
+	"gpt-6-luna",
+	"gpt-6-sol",
+	"gpt-6.1-sol",
 ]);
+
+export function fastCostMultiplier(modelId: string | undefined): number {
+	// Both GPT-6.2 models cost 2× their standard API token rates in Fast mode.
+	return modelId && GPT_62_FAST_MODEL_IDS.has(modelId) ? 2 : 2.5;
+}
 
 type JsonObject = Record<string, unknown>;
 
@@ -111,7 +108,11 @@ function modelKey(model: { provider?: string; id?: string } | undefined): string
 }
 
 function supportedModel(model: { provider?: string; id?: string } | undefined): boolean {
-	return Boolean(model?.provider && model.id && SUPPORTED_MODELS.has(modelKey(model)));
+	return Boolean(
+		isOpenAIProvider(model?.provider) &&
+		model?.id &&
+		(GPT_62_FAST_MODEL_IDS.has(model.id) || SUPPORTED_MODEL_IDS.has(model.id)),
+	);
 }
 
 function setFastStatus(ctx: ExtensionContext, enabled: boolean): void {

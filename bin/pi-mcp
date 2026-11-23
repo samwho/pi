@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+'use strict';
+
+const { execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { homedir } = require('node:os');
+const { dirname, join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
+const { pathToFileURL } = require('node:url');
+
+const usage = `Usage:
+  pi-mcp SERVER TOOL [JSON_ARGS | -]
+  pi-mcp SERVER TOOL --stream
+
+Reads the named server from Pi's global MCP config and uses Pi's saved sign-in.
+Use - for a single JSON object on stdin, or --stream for one object per line.
+Output is the MCP result as JSON; streaming emits {ok,result} or {ok,error}
+for each input line. No model or project extensions are loaded.`;
+
+function argumentsObject(input) {
+  let value;
+  try {
+    value = JSON.parse(input);
+  } catch {
+    throw new Error('Tool arguments are not valid JSON.');
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Tool arguments must be a JSON object.');
+  }
+  return value;
+}
+
+async function main() {
+  const [server, tool, input = '{}', ...extra] = process.argv.slice(2);
+  if (server === '--help' || server === '-h') {
+    console.log(usage);
+    return;
+  }
+  if (!server || !tool || extra.length || !/^[\w-]+$/.test(server)) {
+    throw new Error(usage);
+  }
+  const stream = input === '--stream';
+  const args = stream ? undefined : argumentsObject(input === '-' ? await readStdin() : input);
+  const cwd = homedir();
+  const pi = execFileSync('mise', ['which', 'pi'], { cwd, encoding: 'utf8' }).trim();
+  const dist = join(dirname(pi), '..', '@earendil-works', 'pi-coding-agent', 'dist');
+  const fromPi = (path) => import(pathToFileURL(join(dist, path)).href);
+  const { createAgentSession, createMcpExtension, DefaultResourceLoader,
+    getAgentDir, SessionManager, SettingsManager } = await fromPi('index.js');
+  // Use Pi's parser, but connect only to the requested global server.
+  const { loadMcpConfig } = await fromPi('extensions/mcp/config.js');
+  const agentDir = getAgentDir();
+  const config = loadMcpConfig({ agentDir, cwd, projectTrusted: false });
+  const entry = config.servers.find((candidate) => candidate.name === server);
+  if (!entry || entry.config.enabled === false) {
+    throw new Error(`Server ${server} is not enabled in Pi's global MCP config.`);
+  }
+  const settingsManager = SettingsManager.inMemory();
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager, noExtensions: true, noSkills: true,
+    noPromptTemplates: true, noContextFiles: true,
+    extensionFactories: [createMcpExtension({
+      loadConfig: () => ({ servers: [entry], errors: [], autoEnableCodemode: false }),
+    })],
+  });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({
+    cwd, agentDir, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(),
+  });
+  try {
+    await session.bindExtensions({});
+    const normalize = (name) => name.replace(/[^a-zA-Z0-9_]/g, '_');
+    const name = `mcp__${normalize(server)}__${normalize(tool)}`;
+    const deadline = Date.now() + 15_000;
+    let definition;
+    while (!(definition = session.getToolDefinition(name)) && Date.now() < deadline) {
+      await delay(100);
+    }
+    if (!definition || definition.label !== `${server}/${tool}` || definition.exposure === 'hidden') {
+      throw new Error(`Tool ${server}/${tool} is not available. Check pi mcp list or run pi mcp login ${server}.`);
+    }
+    const call = async (params) => {
+      // The MCP tool definition delegates to Pi's authenticated MCP client.
+      const result = await definition.execute(randomUUID(), params, undefined, undefined);
+      return result.structuredContent ?? { content: result.content, isError: result.isError };
+    };
+    if (!stream) {
+      const result = await call(args);
+      await output(result);
+      if (result.isError) process.exitCode = 1;
+      return;
+    }
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      if (!line.trim()) continue;
+      let response;
+      try {
+        const result = await call(argumentsObject(line));
+        response = { ok: !result.isError, result };
+      } catch (error) {
+        response = { ok: false, error: error.message };
+      }
+      await output(response);
+    }
+  } finally {
+    session.dispose();
+  }
+}
+
+async function readStdin() {
+  process.stdin.setEncoding('utf8');
+  let data = '';
+  for await (const chunk of process.stdin) data += chunk;
+  return data;
+}
+
+function output(value) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`${JSON.stringify(value)}\n`, (error) => error ? reject(error) : resolve());
+  });
+}
+
+main().catch((error) => {
+  console.error(`pi-mcp: ${error.message}`);
+  process.exitCode = 1;
+});

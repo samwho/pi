@@ -14,7 +14,7 @@ import {
 	tokens,
 } from "./shared.ts";
 
-// Exact methods observed in the 2026-11-03..17 history audit, per connection.
+// Exact methods observed in the history audits, per connection.
 const connections: Record<string, string[]> = {
 	laravel_cloud: [
 		"list_environments",
@@ -31,6 +31,7 @@ const connections: Record<string, string[]> = {
 		"create_deployment",
 		"list_instances",
 		"get_command",
+		"list_commands",
 		"get_deployment_logs",
 		"list_database_types",
 		"run_command",
@@ -105,6 +106,7 @@ const lists: Record<string, [string, string?]> = {
 	list_source_control_accounts: ["account"],
 	list_database_types: ["database type"],
 	list_database_schemas: ["schema"],
+	list_commands: ["command"],
 };
 function target(args: Record<string, unknown>): string {
 	return (

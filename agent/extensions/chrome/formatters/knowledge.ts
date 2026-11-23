@@ -60,6 +60,57 @@ const knowledge: ToolFormatter[] = [
 		},
 	},
 	{
+		tools: ["mcp__linear__list_projects"],
+		call: (args) => ({
+			label: "linear projects",
+			subject: join(
+				args.query || reference(args.customView),
+				args.team ? `team:${reference(args.team)}` : "",
+				args.state ? `state:${reference(args.state)}` : "",
+				args.initiative ? `initiative:${reference(args.initiative)}` : "",
+				args.includeArchived === true ? "incl. archived" : "",
+			),
+		}),
+		result(result, context) {
+			return { summary: listSummary(result, ["projects"], "project") ?? tokens(context.tokens) };
+		},
+		unavailableSummary: "? projects",
+	},
+	{
+		tools: ["mcp__linear__get_status_updates"],
+		call: (args) => ({
+			label: "linear status updates",
+			subject: args.id
+				? reference(args.id, "update")
+				: join(
+						args.type === "project" || args.type === "initiative" ? args.type : "",
+						reference(args.project ?? args.initiative),
+						args.createdAt,
+						args.updatedAt,
+					),
+		}),
+		result(result, context) {
+			if (!context.args.id)
+				return {
+					summary: listSummary(result, ["statusUpdates"], "update") ?? tokens(context.tokens),
+				};
+			const root = entity(result);
+			const health = object(root?.statusUpdate ?? root).health;
+			return {
+				summary: join(
+					health === "onTrack"
+						? "on track"
+						: health === "atRisk"
+							? "at risk"
+							: health === "offTrack"
+								? "off track"
+								: "",
+					tokens(context.tokens),
+				),
+			};
+		},
+	},
+	{
 		tools: ["mcp__notion__notion_search"],
 		call: (args) => ({
 			label: "notion search",

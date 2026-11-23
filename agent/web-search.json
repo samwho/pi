@@ -1,4 +1,4 @@
 {
-  "provider": "openai",
+  "provider": "openai-codex",
   "model": "gpt-6.1-terra"
 }

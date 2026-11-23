@@ -39,6 +39,24 @@ pi -p "Summarize this repository"
 not alter arguments, environment variables, session behavior, tools, or the
 working directory.
 
+## Call MCP tools from scripts
+
+`bin/pi-mcp` makes one explicit MCP tool call without a model turn. It uses
+only the named server in the global Pi MCP configuration and reuses Pi's saved
+sign-in. It does not load project config or extension hooks. It uses the SDK
+from the mise-managed Pi installation (tested with Pi 1.5.2).
+
+```bash
+pi-mcp SERVER TOOL '{"key":"value"}'
+printf '%s\n' '{"key":"value"}' | pi-mcp SERVER TOOL -
+```
+
+Pass `--stream` instead of the JSON arguments to keep one connection open and
+send one JSON object per line. It returns one JSON response per input line:
+`{"ok":true,"result":...}` or `{"ok":false,...}`. One-shot mode prints the MCP
+result and exits nonzero on failure. If the server needs sign-in, run
+`pi mcp login SERVER` first.
+
 ## Configuration
 
 Pi reads this checkout through its standard paths:

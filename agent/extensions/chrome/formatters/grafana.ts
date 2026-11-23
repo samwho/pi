@@ -53,6 +53,61 @@ function prometheusSummary(result: Result): string | undefined {
 	return undefined;
 }
 
+function lokiSummary(result: Result): string | undefined {
+	for (const payload of payloads(result)) {
+		const data = object(payload);
+		const truncated = object(data.metadata).resultsTruncated === true ? "truncated" : "";
+		const streams = data.streams;
+		if (Array.isArray(streams) && streams.length) {
+			const lines = (streams as unknown[]).map((stream) => object(stream).lines);
+			if (lines.every(Array.isArray))
+				return join(
+					count(
+						lines.reduce((total, rows) => total + rows.length, 0),
+						"line",
+					),
+					count(streams.length, "stream"),
+					truncated,
+				);
+			continue;
+		}
+		if (!Array.isArray(data.data)) continue;
+		const rows = (data.data as unknown[]).map(object);
+		let samples = 0;
+		let series = 0;
+		for (const row of rows) {
+			if (Array.isArray(row.values)) {
+				series++;
+				samples += row.values.length;
+			} else if (typeof row.value === "number") {
+				series++;
+				samples++;
+			}
+		}
+		if (rows.length && series === rows.length)
+			return join(count(series, "series", "series"), count(samples, "sample"), truncated);
+		// Grafana omits the "line" key for an empty log line.
+		if (
+			!series &&
+			rows.every((row) => typeof row.line === "string" || typeof row.timestamp === "string")
+		)
+			return join(count(rows.length, "line"), truncated);
+	}
+	return undefined;
+}
+
+function metadataSummary(result: Result): string | undefined {
+	for (const payload of payloads(result)) {
+		const root = object(payload);
+		const raw = root.status === "success" ? json(root.data) : payload;
+		if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+		const entries = Object.entries(object(raw));
+		if (entries.every(([metric, rows]) => /^[a-zA-Z_:][\w:]*$/.test(metric) && Array.isArray(rows)))
+			return count(entries.length, "metric");
+	}
+	return undefined;
+}
+
 function returned(
 	result: Result,
 	keys: string[],
@@ -94,6 +149,32 @@ const presentations: Record<string, Presentation> = {
 		},
 		summary: prometheusSummary,
 		fallback: "? series",
+	},
+	query_loki_logs: {
+		action: "Loki",
+		subject: (args) => {
+			const instant = args.queryType === "instant";
+			// Show the masked stream selector only. LogsQL can contain bare search terms.
+			const selector = queryPreview(args.logql).match(
+				/\{\s*\w+\s*(?:=~?|!~|!=)\s*["'`]…["'`](?:\s*,\s*\w+\s*(?:=~?|!~|!=)\s*["'`]…["'`])*\s*\}/,
+			)?.[0];
+			return join(
+				selector,
+				instant ? "instant" : "range",
+				timeRange(instant ? undefined : args.startRfc3339, args.endRfc3339),
+				args.format === "compact" ? "compact" : "",
+				typeof args.limit === "number" && args.limit > 0 ? `limit ${args.limit}` : "",
+				datasource(args),
+			);
+		},
+		summary: lokiSummary,
+		fallback: "? lines / samples",
+	},
+	list_prometheus_metric_metadata: {
+		action: "metric metadata",
+		subject: (args) => join(args.metric, datasource(args)),
+		summary: metadataSummary,
+		fallback: "? metrics",
 	},
 	search_dashboards: {
 		action: "dashboards",
