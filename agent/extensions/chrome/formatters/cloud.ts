@@ -1,4 +1,4 @@
-import type { ToolFormatter } from "./types.ts";
+import type { ResultContext, ToolFormatter } from "./types.ts";
 import {
 	body,
 	count,
@@ -6,7 +6,7 @@ import {
 	envelope,
 	items,
 	join,
-	listSummary,
+	more,
 	namedFields,
 	object,
 	reference,
@@ -108,33 +108,100 @@ const lists: Record<string, [string, string?]> = {
 	list_database_schemas: ["schema"],
 	list_commands: ["command"],
 };
-function target(args: Record<string, unknown>): string {
-	return (
-		reference(args.environment_id, "env") ||
-		reference(args.application_id, "app") ||
-		reference(args.deployment_id) ||
-		reference(args.instance_id) ||
-		reference(args.domain_id) ||
-		reference(args.command_id) ||
-		reference(args.database_id, "database") ||
-		reference(args.bucket_id, "bucket") ||
-		reference(args.organization_id, "org")
-	);
+// Only learn names from endpoints that identify what kind of resource they return.
+const namedLists: Record<string, string> = {
+	list_organizations: "org",
+	list_applications: "app",
+	list_environments: "env",
+	list_instances: "instance",
+	list_databases: "database",
+	list_buckets: "bucket",
+};
+const namedEntities: Record<string, string> = {
+	create_application: "app",
+	update_application: "app",
+	get_environment: "env",
+	update_environment: "env",
+	start_environment: "env",
+	stop_environment: "env",
+	update_instance: "instance",
+	create_domain: "domain",
+	get_domain: "domain",
+	verify_domain: "domain",
+	create_bucket: "bucket",
+};
+const targetFields = [
+	["environment_id", "env", "env"],
+	["application_id", "app", "app"],
+	["deployment_id", "deployment", ""],
+	["instance_id", "instance", ""],
+	["domain_id", "domain", ""],
+	["command_id", "command", ""],
+	["database_id", "database", "database"],
+	["bucket_id", "bucket", "bucket"],
+	["organization_id", "org", "org"],
+] as const;
+const names = new Map<string, string>();
+export function clearCloudNames() {
+	names.clear();
+}
+function rememberName(server: string, kind: string, row: unknown): string {
+	const data = object(row);
+	const attributes = { ...data, ...object(data.attributes) };
+	const name =
+		reference(attributes.name) || reference(attributes.display_name) || reference(attributes.slug);
+	const id = text(data.id);
+	if (id && name) {
+		const key = `${server}:${kind}:${id}`;
+		names.delete(key);
+		names.set(key, name);
+		if (names.size > 1024) names.delete(names.keys().next().value!);
+	}
+	return name;
+}
+function target(server: string, args: Record<string, unknown>) {
+	for (const [field, kind, prefix] of targetFields) {
+		const id = text(args[field]);
+		if (!id) continue;
+		const name = names.get(`${server}:${kind}:${id}`);
+		return { title: name ?? reference(id, prefix), named: name !== undefined };
+	}
+	return { title: "", named: false };
+}
+function page(args: Record<string, unknown>): string {
+	return typeof args.page === "number" ? `page ${args.page}` : "";
+}
+function withNames(server: string, operation: string, formatter: ToolFormatter): ToolFormatter {
+	return {
+		...formatter,
+		result(result, context: ResultContext) {
+			const kind = namedEntities[operation];
+			const name = kind ? rememberName(server, kind, entity(result)) : "";
+			const presentation = formatter.result?.(result, context);
+			if (presentation?.subject || (!presentation && !name)) return presentation;
+			const knownTarget = target(server, context.args).named;
+			const callSubject = knownTarget ? formatter.call?.(context.args, context)?.subject : "";
+			const subject = callSubject || name;
+			return subject
+				? { summary: presentation?.summary ?? tokens(context.tokens), subject }
+				: presentation;
+		},
+	};
 }
 
-const cloud: ToolFormatter[] = Object.entries(connections).flatMap(([server, operations]) =>
-	operations.map((operation): ToolFormatter => ({
+function cloudFormatter(server: string, operation: string): ToolFormatter {
+	return withNames(server, operation, {
 		tools: [`mcp__${server}__${operation}`],
 		call(args) {
 			const action =
 				labels[operation] ?? operation.replace(/^(?:list|get)_/, "").replace(/_/g, " ");
 			const label = `${server === "laravel_cloud_personal" ? "cloud personal" : "cloud"} ${action}`;
-			let subject = target(args);
+			let subject = target(server, args).title;
 			if (operation === "get_skill") subject = text(args.name);
 			else if (operation === "create_application")
 				subject = join(args.name, args.repository, args.region);
 			else if (operation === "create_bucket" || operation === "create_domain")
-				subject = join(args.name, target(args));
+				subject = join(args.name, subject);
 			else if (
 				operation === "update_environment" ||
 				operation === "update_instance" ||
@@ -163,15 +230,26 @@ const cloud: ToolFormatter[] = Object.entries(connections).flatMap(([server, ope
 					subject,
 					args.path || args.prefix || (args.tag ? "selected tags" : "all paths"),
 				);
-			if (lists[operation] && typeof args.page === "number")
-				subject = join(subject, `page ${args.page}`);
+			if (lists[operation]) subject = join(subject, page(args));
 			return { label, subject };
 		},
 		result(result, context) {
 			if (lists[operation]) {
 				const [singular, plural] = lists[operation];
-				const summary = listSummary(result, ["data"], singular, plural);
-				return summary === undefined ? undefined : { summary };
+				const rows = items(result, ["data"]);
+				if (!rows) return undefined;
+				const kind = namedLists[operation];
+				const rowNames = kind
+					? rows.map((row) => rememberName(server, kind, row)).filter(Boolean)
+					: [];
+				const preview =
+					rowNames.length > 3 ? `${rowNames.slice(0, 3).join(", ")}, …` : rowNames.join(", ");
+				return {
+					subject: preview
+						? join(target(server, context.args).title, page(context.args), preview)
+						: undefined,
+					summary: join(count(rows.length, singular, plural), more(result)),
+				};
 			}
 			const root = envelope(result);
 			const data = entity(result);
@@ -229,7 +307,7 @@ const cloud: ToolFormatter[] = Object.entries(connections).flatMap(([server, ope
 					text(data.ssl_status) ? `SSL ${text(data.ssl_status)}` : "",
 					data.action_required ? "action required" : "",
 				);
-				return summary ? { subject: text(data.name) || undefined, summary } : undefined;
+				return summary ? { subject: reference(data.name) || undefined, summary } : undefined;
 			}
 			if (
 				operation === "update_environment" ||
@@ -255,7 +333,7 @@ const cloud: ToolFormatter[] = Object.entries(connections).flatMap(([server, ope
 			if (operation === "create_bucket_key")
 				return data.id || data.name ? { summary: join("key created", data.permission) } : undefined;
 			if (operation === "update_application" && data.id && data.name)
-				return { subject: text(data.name), summary: "updated" };
+				return { subject: reference(data.name), summary: "updated" };
 			const summary = join(
 				data.status,
 				data.branch_name,
@@ -263,7 +341,8 @@ const cloud: ToolFormatter[] = Object.entries(connections).flatMap(([server, ope
 			);
 			return summary
 				? {
-						subject: operation === "get_environment" ? text(data.name) || undefined : undefined,
+						subject:
+							operation === "get_environment" ? reference(data.name) || undefined : undefined,
 						summary,
 					}
 				: undefined;
@@ -271,6 +350,9 @@ const cloud: ToolFormatter[] = Object.entries(connections).flatMap(([server, ope
 		unavailableSummary: lists[operation]
 			? `? ${lists[operation][1] ?? lists[operation][0] + "s"}`
 			: undefined,
-	})),
+	});
+}
+
+export default Object.entries(connections).flatMap(([server, operations]) =>
+	operations.map((operation) => cloudFormatter(server, operation)),
 );
-export default cloud;

@@ -17,6 +17,7 @@ import registerSessionFooter from "./session-footer.ts";
 import registerWelcomeHeader from "./welcome-header.ts";
 import { installToolGrouping } from "./tool-layout.ts";
 import { installBashUsage } from "./bash-usage.ts";
+import { clearCloudNames } from "./formatters/cloud.ts";
 
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const EMPTY = { render: () => [] as string[], invalidate() {} };
@@ -203,6 +204,7 @@ export default function chrome(pi: ExtensionAPI): void {
 	pi.on("session_compact", (_event, ctx) => restoreSavedArguments(ctx));
 	pi.on("agent_settled", () => pending.clear());
 	pi.on("session_shutdown", () => {
+		clearCloudNames();
 		stopGrouping();
 		clearInterval(timer);
 		pending.clear();

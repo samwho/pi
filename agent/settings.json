@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.9.1",
   "theme": "dark",
   "quietStartup": true,
   "defaultProvider": "openai-codex",
@@ -9,7 +9,6 @@
   "fullscreenScrollbar": "hidden",
   "fullscreenWheelScrollLines": 1,
   "defaultProjectTrust": "ask",
-  "showCacheMissNotices": true,
   "pi-gpt-fast-mode": {
     "enabled": true
   },
@@ -21,5 +20,13 @@
     "git:github.com/badlogic/pi-skills",
     "npm:pi-web-search"
   ],
-  "deviceId": "f6891bdc-bdb9-4f12-867d-c06d8b680e00"
+  "deviceId": "f6891bdc-bdb9-4f12-867d-c06d8b680e00",
+  "hideThinkingBlock": false,
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  },
+  "radiusIntroShown": true
 }

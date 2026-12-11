@@ -328,7 +328,7 @@ export function renderTool(
 	const label = inline(customCall?.label ?? view.name.replace(/^mcp__(.*?)__/, "$1/"));
 	const detail = summary(view, theme);
 	const savedSubject =
-		view.status !== "running" && toolFormatter(view.name)
+		view.status === "success" && toolFormatter(view.name)
 			? (view.stats ?? (view.result ? resultStats(view.name, view.result, view.args) : undefined))
 					?.subject
 			: undefined;

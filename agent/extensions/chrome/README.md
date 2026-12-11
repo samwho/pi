@@ -150,7 +150,7 @@ A module exports a `ToolFormatter`, or an array of formatters for a service fami
   errors retain the shared error display.
 - `unavailableSummary`: optional placeholder for historical calls without results.
 
-Callbacks are pure display transformations, not tool overrides. Return `undefined`
+Callbacks only affect display; they do not override or invoke tools. Return `undefined`
 for unsupported shapes; thrown callbacks also fall back to generic rendering.
 The shared renderer keeps status/spinners, indentation, background, truncation,
 reserved summary space, errors, images, and expansion. Both direct and nested calls
@@ -160,7 +160,10 @@ nested calls retain their useful names and outcomes after reload.
 
 The modules cover the tool names found in the history audits:
 
-- `cloud.ts`: Laravel Cloud and its separately labelled personal connection.
+- `cloud.ts`: Laravel Cloud and its separately labelled personal connection. Named
+  lists show up to three names alongside the result count. A bounded, in-memory
+  cache reuses names returned earlier in the session for follow-up headings.
+  The two connections never share names; unknown targets still show short IDs.
 - `knowledge.ts`: Linear issues, projects and status updates; Notion search/read/update/create/access.
 - `research.ts`: Drew document search/read and Atuin history/thread/output tools.
 - `slack-search.ts`, `slack-read.ts`: Slack search, threads, and files.
