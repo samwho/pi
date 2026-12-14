@@ -75,5 +75,12 @@ compact activity, an indented list of nested codemode calls, formatted and
 highlighted Bash commands, and details on expansion. It replaces the old `visuals/` extension entirely. Restart
 Pi once after this replacement; the old extension's patches survive `/reload`.
 
+`/fast` uses the local Codex model catalog (`$CODEX_HOME/models_cache.json`, or
+`~/.codex/models_cache.json` by default) to discover advertised Fast tiers. For
+OpenAI API models and when Codex has no tier metadata for a model, it uses a
+snapshot of OpenAI's published Fast pricing. Refresh the snapshot with
+`node bin/update-fast-pricing.mjs`, then run `/reload` in Pi. The footer shows
+published short-context API prices, not Codex subscription usage rates.
+
 Credentials, sessions, installed package contents, and other mutable state are
 ignored by Git and remain under `~/.pi/agent` on the host.

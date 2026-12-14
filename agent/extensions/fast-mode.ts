@@ -2,29 +2,16 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { OPENAI_FAST_PRICES } from "./shared/openai-fast-prices.ts";
 import { isOpenAIProvider } from "./shared/openai.ts";
 
 const CONFIG_FIELD = "pi-gpt-fast-mode";
-// OpenAI accepts priority as an alias for Fast.
-const FAST_SERVICE_TIER = "priority";
-const GPT_62_FAST_MODEL_IDS = new Set(["gpt-6.2-astra", "gpt-6.2-sol"]);
+type FastTier = "fast" | "priority";
+// Both values select Fast on the OpenAI API. Codex normally advertises "priority".
+const DEFAULT_FAST_TIER: FastTier = "priority";
 
-const SUPPORTED_MODEL_IDS = new Set([
-	"gpt-5.4",
-	"gpt-5.4-mini",
-	"gpt-5.5",
-	"gpt-5.6",
-	"gpt-5.6-sol",
-	"gpt-5.6-terra",
-	"gpt-5.6-luna",
-	"gpt-6-luna",
-	"gpt-6-sol",
-	"gpt-6.1-sol",
-]);
-
-export function fastCostMultiplier(modelId: string | undefined): number {
-	// Both GPT-6.2 models cost 2× their standard API token rates in Fast mode.
-	return modelId && GPT_62_FAST_MODEL_IDS.has(modelId) ? 2 : 2.5;
+export function fastPrices(modelId: string | undefined) {
+	return modelId ? OPENAI_FAST_PRICES.get(modelId) : undefined;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -56,12 +43,14 @@ function resolvePiFilePath(fileName: string, options: PiFileOptions = {}): strin
 	return join(home, ".pi", "agent", fileName);
 }
 
+function isJsonObject(value: unknown): value is JsonObject {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function readJson(path: string): JsonObject | undefined {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-			? (parsed as JsonObject)
-			: undefined;
+		return isJsonObject(parsed) ? parsed : undefined;
 	} catch {
 		return undefined;
 	}
@@ -107,36 +96,63 @@ function modelKey(model: { provider?: string; id?: string } | undefined): string
 	return `${model?.provider}/${model?.id}`;
 }
 
-function supportedModel(model: { provider?: string; id?: string } | undefined): boolean {
-	return Boolean(
-		isOpenAIProvider(model?.provider) &&
-		model?.id &&
-		(GPT_62_FAST_MODEL_IDS.has(model.id) || SUPPORTED_MODEL_IDS.has(model.id)),
-	);
-}
-
-function setFastStatus(ctx: ExtensionContext, enabled: boolean): void {
-	ctx.ui.setStatus(CONFIG_FIELD, enabled && supportedModel(ctx.model) ? "fast" : undefined);
+function loadCodexFastTiers(): Map<string, FastTier | null> {
+	const home = homedir();
+	const codexHome = process.env.CODEX_HOME?.trim() || join(home, ".codex");
+	const models = readJson(join(expandHome(codexHome, home), "models_cache.json"))?.models;
+	const tiers = new Map<string, FastTier | null>();
+	if (!Array.isArray(models)) return tiers;
+	for (const model of models as unknown[]) {
+		if (!isJsonObject(model) || typeof model.slug !== "string") continue;
+		if (Array.isArray(model.service_tiers)) {
+			const tier = (model.service_tiers as unknown[])
+				.map((tier) => (isJsonObject(tier) ? tier.id : undefined))
+				.find((id) => id === "fast" || id === "priority");
+			tiers.set(model.slug, tier ?? null);
+		} else if (Array.isArray(model.additional_speed_tiers)) {
+			tiers.set(
+				model.slug,
+				model.additional_speed_tiers.includes("fast") ? DEFAULT_FAST_TIER : null,
+			);
+		}
+	}
+	return tiers;
 }
 
 export default function (pi: ExtensionAPI): void {
 	let enabled = loadDefaultEnabled();
+	let codexTiers = loadCodexFastTiers();
+
+	function fastTier(model: ExtensionContext["model"]): FastTier | undefined {
+		if (!model || !isOpenAIProvider(model.provider)) return undefined;
+		if (model.provider === "openai-codex") {
+			const advertised = codexTiers.get(model.id);
+			// null means Codex explicitly reports no Fast tier; undefined means no metadata.
+			if (advertised !== undefined) return advertised ?? undefined;
+		}
+		return fastPrices(model.id) ? DEFAULT_FAST_TIER : undefined;
+	}
+
+	function setFastStatus(ctx: ExtensionContext, state: boolean): void {
+		ctx.ui.setStatus(CONFIG_FIELD, state && fastTier(ctx.model) ? "fast" : undefined);
+	}
 
 	const announceState = (ctx: ExtensionContext, state: boolean): void => {
-		setFastStatus(ctx, state);
+		const tier = fastTier(ctx.model);
 		if (!state) {
 			ctx.ui.notify("GPT Fast mode disabled.", "info");
-		} else if (supportedModel(ctx.model)) {
-			ctx.ui.notify(`GPT Fast mode enabled (service_tier: ${FAST_SERVICE_TIER}).`, "info");
+		} else if (tier) {
+			ctx.ui.notify(`GPT Fast mode enabled (service_tier: ${tier}).`, "info");
 		} else {
 			ctx.ui.notify(
-				`GPT Fast mode enabled, but ${modelKey(ctx.model)} is not supported.`,
+				`GPT Fast mode enabled, but Fast support is not advertised for ${modelKey(ctx.model)}.`,
 				"warning",
 			);
 		}
 	};
 
 	const setEnabled = (next: boolean, ctx: ExtensionContext): void => {
+		codexTiers = loadCodexFastTiers();
 		enabled = next;
 		saveEnabled(enabled);
 		setFastStatus(ctx, enabled);
@@ -148,7 +164,7 @@ export default function (pi: ExtensionAPI): void {
 	};
 
 	pi.registerCommand("fast", {
-		description: "Toggle GPT Fast mode (service_tier: priority)",
+		description: "Toggle GPT Fast mode for supported models",
 		handler: async (_args, ctx) => toggle(ctx),
 	});
 
@@ -159,26 +175,22 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		enabled = loadDefaultEnabled();
+		codexTiers = loadCodexFastTiers();
 		setFastStatus(ctx, enabled);
 	});
 
 	pi.on("before_provider_request", (event, ctx) => {
 		const model = ctx.model;
-		if (
-			!enabled ||
-			!model ||
-			!supportedModel(model) ||
-			!event.payload ||
-			typeof event.payload !== "object"
-		)
-			return undefined;
+		if (!enabled || !model || !event.payload || typeof event.payload !== "object") return;
 
 		const payload = event.payload as Record<string, unknown>;
-		if (payload.model !== model.id) return undefined;
-		return { ...payload, service_tier: FAST_SERVICE_TIER };
+		if (payload.model !== model.id) return;
+		const tier = fastTier(model);
+		if (tier) return { ...payload, service_tier: tier };
 	});
 
 	pi.on("model_select", (_event, ctx) => {
+		codexTiers = loadCodexFastTiers();
 		setFastStatus(ctx, enabled);
 	});
 }

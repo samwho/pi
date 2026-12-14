@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { fastCostMultiplier } from "../fast-mode.ts";
+import { fastPrices } from "../fast-mode.ts";
 import { isOpenAIProvider } from "../shared/openai.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseColor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -86,10 +86,6 @@ function formatRate(rate: number | undefined): string {
 	if (typeof rate !== "number" || !Number.isFinite(rate)) return "?";
 	if (Number.isInteger(rate)) return rate.toFixed(0);
 	return rate < 10 ? rate.toFixed(2) : rate.toFixed(0);
-}
-
-function effectiveRate(rate: number | undefined, multiplier: number): number | undefined {
-	return rate === undefined ? undefined : rate * multiplier;
 }
 
 function displayCwd(
@@ -462,9 +458,9 @@ export default function (pi: ExtensionAPI) {
 
 					const model = ctx.model;
 					const fastEnabled = footerData.getExtensionStatuses().has("pi-gpt-fast-mode");
-					const multiplier = fastEnabled ? fastCostMultiplier(model?.id) : 1;
-					const inputRate = effectiveRate(model?.cost?.input, multiplier);
-					const outputRate = effectiveRate(model?.cost?.output, multiplier);
+					const rates = fastEnabled ? fastPrices(model?.id) : model?.cost;
+					const inputRate = rates?.input;
+					const outputRate = rates?.output;
 					const displayedModel = modelLabel(model?.provider, model?.id);
 					const modelText = theme.fg(
 						model ? priceColor(inputRate, outputRate) : "dim",

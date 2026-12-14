@@ -40,10 +40,10 @@ export default function (pi: ExtensionAPI): void {
 	}
 
 	pi.registerCommand("astra", {
-		description: "Switch to GPT-6.2 Astra with medium thinking",
+		description: "Switch to GPT-6.3 Astra with medium thinking",
 		handler: async (_args, ctx) => {
 			try {
-				const model = await selectOpenAIModel(pi, ctx, "gpt-6.2-astra");
+				const model = await selectOpenAIModel(pi, ctx, "gpt-6.3-astra");
 				pi.setThinkingLevel("medium");
 				ctx.ui.notify(
 					`Model: ${model.provider}/${model.id}; thinking: ${pi.getThinkingLevel()}`,

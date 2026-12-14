@@ -66,7 +66,7 @@ describe("OpenAI provider selection", () => {
 		).rejects.toThrow("No authentication configured");
 	});
 	it.each([
-		["astra", "gpt-6.2-astra"],
+		["astra", "gpt-6.3-astra"],
 		["luna", "gpt-6-luna"],
 		["sol", "gpt-6.2-sol"],
 	])("/%s works with Codex-only authentication", async (name, id) => {
