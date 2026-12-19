@@ -21,13 +21,20 @@ type RedactionNotice = {
 };
 
 type Finding = {
-	StartLine: number;
-	EndLine: number;
-	StartColumn: number;
-	EndColumn: number;
-	Match?: string;
-	/** The raw secret when Betterleaks runs with --redact=0; never log it. */
-	Secret?: string;
+	location: {
+		start_line: number;
+		end_line: number;
+		start_column: number;
+		end_column: number;
+	};
+	// The raw secret when Betterleaks runs with --redact=0; never log it.
+	match: { value: string };
+};
+
+type ScanReport = {
+	schema_version: string;
+	scan: { state: string };
+	findings: Finding[];
 };
 
 function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
@@ -36,34 +43,29 @@ function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
 			"betterleaks",
 			[
 				"stdin",
-				"--no-banner",
+				"--silent",
 				"--log-level",
 				"error",
-				// We need the raw Secret field to mask only that value rather than a
-				// rule's broader Match (for example, `API_KEY=<value>`). It remains
+				// We need the raw match.value field to mask only that value rather than a
+				// rule's broader match (for example, `API_KEY=<value>`). It remains
 				// inside this process, is never logged, and is replaced before Pi sees
 				// the tool result.
 				"--redact=0",
-				"--report-format",
-				"json",
-				"--report-path",
-				"-",
+				"--output=-",
 				"--exit-code",
 				"0",
 			],
 			{
 				env: { PATH: process.env.PATH },
-				stdio: ["pipe", "pipe", "pipe"],
+				stdio: ["pipe", "pipe", "ignore"],
+				signal,
 			},
 		);
 
 		let stdout = "";
-		let stderr = "";
-		child.stdout.on("data", (chunk: Buffer) => {
-			stdout += chunk.toString("utf8");
-		});
-		child.stderr.on("data", (chunk: Buffer) => {
-			stderr += chunk.toString("utf8");
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => {
+			stdout += chunk;
 		});
 		child.on("error", reject);
 		// A scanner that exits early closes stdin before this process can finish
@@ -73,80 +75,84 @@ function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
 		});
 		child.on("close", (code) => {
 			if (code !== 0) {
-				reject(new Error(`betterleaks exited with code ${code}: ${stderr}`));
+				reject(new Error(`Betterleaks exited with code ${code}`));
 				return;
 			}
 			try {
-				resolve(JSON.parse(stdout) as Finding[]);
+				const report = JSON.parse(stdout) as ScanReport;
+				if (
+					report?.schema_version !== "1" ||
+					report.scan?.state !== "complete" ||
+					!Array.isArray(report.findings)
+				) {
+					throw new Error("Unsupported or incomplete Betterleaks report");
+				}
+				resolve(report.findings);
 			} catch {
-				reject(new Error("betterleaks returned an invalid JSON report"));
+				reject(new Error("Betterleaks returned an invalid or incomplete JSON report"));
 			}
 		});
-		signal?.addEventListener("abort", () => child.kill(), { once: true });
 		child.stdin.end(text);
 	});
 }
 
-function offsetAt(lines: string[], line: number, column: number): number {
-	let offset = 0;
-	for (let index = 0; index < line - 1; index++) offset += lines[index].length + 1;
-	return offset + column - 1;
-}
-
-function findingRange(
-	text: string,
-	lines: string[],
-	finding: Finding,
-): { start: number; end: number } {
-	const matchStart = offsetAt(lines, finding.StartLine, finding.StartColumn);
-	// Betterleaks' EndColumn is inclusive.
-	const matchEnd = offsetAt(lines, finding.EndLine, finding.EndColumn) + 1;
-	const secret = finding.Secret;
-	if (!secret || secret === "REDACTED") return { start: matchStart, end: matchEnd };
-
-	// Betterleaks reports one range for its full rule match, but also returns the
-	// exact secret. Find that value within the finding's lines and pick the
-	// occurrence nearest the reported match (some rules' Match starts after a
-	// token prefix, such as the first character of a GitHub PAT).
-	const lineStart = offsetAt(lines, finding.StartLine, 1);
-	const endLine = lines[finding.EndLine - 1] ?? "";
-	const lineEnd = offsetAt(lines, finding.EndLine, endLine.length + 1);
-	let bestStart = -1;
-	let bestDistance = Number.POSITIVE_INFINITY;
-	for (
-		let start = text.indexOf(secret, lineStart);
-		start !== -1 && start < lineEnd;
-		start = text.indexOf(secret, start + 1)
-	) {
-		if (start + secret.length > lineEnd) continue;
-		const distance = Math.abs(start - matchStart);
-		if (distance < bestDistance) {
-			bestStart = start;
-			bestDistance = distance;
-		}
-	}
-	return bestStart === -1
-		? { start: matchStart, end: matchEnd }
-		: { start: bestStart, end: bestStart + secret.length };
-}
-
 function mask(text: string, findings: Finding[]): string {
+	if (findings.length === 0) return text;
+
 	const lines = text.split("\n");
-	const ranges = findings
-		.map((finding) => {
-			const { start, end } = findingRange(text, lines, finding);
-			return {
-				start,
-				end,
-				// Preserve offsets so redacted output can safely be used for edits.
-				replacement: "*".repeat(end - start),
-			};
-		})
-		.sort((a, b) => b.start - a.start);
+	let offset = 0;
+	const lineOffsets = lines.map((line) => {
+		const start = offset;
+		offset += line.length + 1;
+		return start;
+	});
+
+	function offsetAt(line: number, bytes: number): number {
+		if (
+			!Number.isSafeInteger(line) ||
+			line < 1 ||
+			line > lines.length ||
+			!Number.isSafeInteger(bytes) ||
+			bytes < 0
+		) {
+			throw new Error("Invalid Betterleaks finding location");
+		}
+		// Betterleaks uses UTF-8 byte columns; JS string indices are UTF-16 offsets.
+		const utf8 = Buffer.from(lines[line - 1]);
+		if (bytes > utf8.length || (bytes < utf8.length && (utf8[bytes] & 0xc0) === 0x80)) {
+			throw new Error("Invalid Betterleaks finding column");
+		}
+		return lineOffsets[line - 1] + utf8.subarray(0, bytes).toString("utf8").length;
+	}
+
+	const ranges = findings.map(({ location, match }) => {
+		const { start_line, end_line, start_column, end_column } = location;
+		if (
+			!Number.isSafeInteger(start_column) ||
+			!Number.isSafeInteger(end_column) ||
+			start_column < 1 ||
+			end_column < 1 ||
+			typeof match.value !== "string" ||
+			!match.value
+		) {
+			throw new Error("Invalid Betterleaks finding");
+		}
+		const start = offsetAt(start_line, start_column - 1);
+		const end = offsetAt(end_line, end_column); // End column is inclusive.
+		if (end <= start) throw new Error("Invalid Betterleaks finding range");
+
+		// For decoded or ambiguous matches, mask the entire reported source span.
+		const source = text.slice(start, end);
+		const index = source.indexOf(match.value);
+		if (index === -1 || index !== source.lastIndexOf(match.value)) return { start, end };
+		const secretStart = start + index;
+		return { start: secretStart, end: secretStart + match.value.length };
+	});
 
 	let result = text;
-	for (const { start, end, replacement } of ranges) {
-		if (start < 0 || end > result.length || start >= end) continue;
+	for (const { start, end } of ranges) {
+		// Keep line breaks and UTF-16 offsets intact, including in overlapping ranges.
+		const replacement = text.slice(start, end).replace(/[^\r\n]/g, "*");
 		result = result.slice(0, start) + replacement + result.slice(end);
 	}
 	return result;
