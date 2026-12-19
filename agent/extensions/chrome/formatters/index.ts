@@ -6,6 +6,7 @@ import research from "./research.ts";
 import toolbox from "./toolbox.ts";
 import grafana from "./grafana.ts";
 import browser from "./browser.ts";
+import fly from "./fly.ts";
 import webSearch from "./web-search.ts";
 import type { ToolFormatter } from "./types.ts";
 export type { ToolFormatter } from "./types.ts";
@@ -20,6 +21,7 @@ const formatters: ToolFormatter[] = [
 	...toolbox,
 	...grafana,
 	...browser,
+	...fly,
 	webSearch,
 ];
 const normalise = (name: string) => name.replace(/-/g, "_");

@@ -32,6 +32,7 @@ const connections: Record<string, string[]> = {
 		"list_instances",
 		"get_command",
 		"list_commands",
+		"list_domains",
 		"get_deployment_logs",
 		"list_database_types",
 		"run_command",
@@ -64,6 +65,7 @@ const connections: Record<string, string[]> = {
 		"list_instances",
 		"update_instance",
 		"create_domain",
+		"list_domains",
 		"list_deployments",
 		"get_deployment_logs",
 		"get_skill",
@@ -107,6 +109,7 @@ const lists: Record<string, [string, string?]> = {
 	list_database_types: ["database type"],
 	list_database_schemas: ["schema"],
 	list_commands: ["command"],
+	list_domains: ["domain"],
 };
 // Only learn names from endpoints that identify what kind of resource they return.
 const namedLists: Record<string, string> = {
@@ -116,6 +119,7 @@ const namedLists: Record<string, string> = {
 	list_instances: "instance",
 	list_databases: "database",
 	list_buckets: "bucket",
+	list_domains: "domain",
 };
 const namedEntities: Record<string, string> = {
 	create_application: "app",
@@ -170,6 +174,18 @@ function target(server: string, args: Record<string, unknown>) {
 }
 function page(args: Record<string, unknown>): string {
 	return typeof args.page === "number" ? `page ${args.page}` : "";
+}
+function listTarget(operation: string, subject: string, args: Record<string, unknown>): string {
+	if (operation === "list_domains") {
+		subject = join(
+			subject,
+			args.name,
+			text(args.hostname_status) ? `DNS ${text(args.hostname_status)}` : "",
+			text(args.ssl_status) ? `SSL ${text(args.ssl_status)}` : "",
+			text(args.origin_status) ? `origin ${text(args.origin_status)}` : "",
+		);
+	}
+	return join(subject, page(args));
 }
 function withNames(server: string, operation: string, formatter: ToolFormatter): ToolFormatter {
 	return {
@@ -230,7 +246,7 @@ function cloudFormatter(server: string, operation: string): ToolFormatter {
 					subject,
 					args.path || args.prefix || (args.tag ? "selected tags" : "all paths"),
 				);
-			if (lists[operation]) subject = join(subject, page(args));
+			if (lists[operation]) subject = listTarget(operation, subject, args);
 			return { label, subject };
 		},
 		result(result, context) {
@@ -246,7 +262,7 @@ function cloudFormatter(server: string, operation: string): ToolFormatter {
 					rowNames.length > 3 ? `${rowNames.slice(0, 3).join(", ")}, …` : rowNames.join(", ");
 				return {
 					subject: preview
-						? join(target(server, context.args).title, page(context.args), preview)
+						? join(listTarget(operation, target(server, context.args).title, context.args), preview)
 						: undefined,
 					summary: join(count(rows.length, singular, plural), more(result)),
 				};

@@ -171,13 +171,13 @@ The modules cover the tool names found in the history audits:
 - `grafana.ts`: PromQL, Loki, dashboard search and inspection, metric/label discovery,
   and datasources.
 - `browser.ts`: Chrome DevTools tab creation, JavaScript evaluation and performance traces.
+- `fly.ts`: Sprite lists, creation, remote commands, file writes and services. Collapsed
+  headings omit command arguments and file contents.
 - `web-search.ts`: web search queries, supplied URL counts, and source/output estimates.
 - `shared.ts`: conservative payload decoding, returned-item counts, pagination,
   safe resource references, and secret-safe changed-field labels.
 
-See [MCP-RENDERERS.md](MCP-RENDERERS.md) for the audit, per-tool counts, safety
-conventions, and illustrated output. No historical commands or remote mutations
-were replayed. Unknown or newly introduced tools still use the generic renderer.
+Unknown or newly introduced tools still use the generic renderer.
 
 `slack-search.ts` handles public and public/private message searches. It displays keywords plus filters (or the older query/semantic query
 fields), then the number of returned results, including zero:
