@@ -1,5 +1,10 @@
 // Adapted from specode/pi-subscription-usage and @narumitw/pi-usage (MIT).
-export type UsageWindow = { kind: "hourly" | "weekly"; usedPercent: number; resetsAt?: number };
+export type UsageWindow = {
+	kind: "hourly" | "weekly";
+	durationSeconds: number;
+	usedPercent: number;
+	resetsAt?: number;
+};
 export type ResetCredits = { availableResets: number; nextResetExpiresAt?: number };
 export type UsageStatus =
 	| ({ v: 1; status: "ready"; windows: UsageWindow[] } & Partial<ResetCredits>)
@@ -65,6 +70,7 @@ export function planWindows(payload: Record<string, unknown>): UsageWindow[] {
 		}
 		windows.push({
 			kind: seconds === 604800 ? "weekly" : "hourly",
+			durationSeconds: seconds,
 			usedPercent: Math.min(100, Math.max(0, used)),
 			...(Number.isFinite(reset) && reset > 0 ? { resetsAt: reset } : {}),
 		});

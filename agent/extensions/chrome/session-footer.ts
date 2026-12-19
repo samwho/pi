@@ -4,6 +4,7 @@ import { lstat, open } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fastPrices } from "../fast-mode.ts";
 import { isOpenAIProvider } from "../shared/openai.ts";
+import type { UsageStatus, UsageWindow } from "../subscription-usage/src/data.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseColor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
@@ -14,6 +15,7 @@ type GitDelta = { additions: number; deletions: number };
 // input/output is used so an expensive output price is not hidden by cheap input.
 const CHEAP_PRICE = 5;
 const EXPENSIVE_PRICE = 20;
+const FIVE_HOUR_USAGE_COLOR = parseColor("#c084fc");
 const WEEKLY_USAGE_COLOR = parseColor("#60a5fa");
 
 function sessionCost(ctx: ExtensionContext): number {
@@ -165,18 +167,12 @@ export async function countUntrackedLines(cwd: string, output: string): Promise<
 	return additions;
 }
 
-function modelLabel(provider: string | undefined, id: string | undefined): string {
+export function modelLabel(provider: string | undefined, id: string | undefined): string {
 	if (!id) return "no model";
-	return isOpenAIProvider(provider) ? id.replace(/^gpt-\d+(?:\.\d+)*-/, "") : id;
+	return isOpenAIProvider(provider) ? id.replace(/^gpt-(\d+(?:\.\d+)*)-(.+)$/, "$2 $1") : id;
 }
 
-type UsageWindow = { kind: string; usedPercent: number; resetsAt?: number };
-type UsageStatus = {
-	status: string;
-	windows?: UsageWindow[];
-	availableResets?: number;
-	nextResetExpiresAt?: number;
-};
+type ReadyUsage = Extract<UsageStatus, { status: "ready" }>;
 
 function formatCountdown(timestamp: number | undefined, now: number): string | undefined {
 	const remaining = (timestamp ?? 0) * 1000 - now;
@@ -190,14 +186,20 @@ function formatCountdown(timestamp: number | undefined, now: number): string | u
 			: `${Math.ceil(remaining / (60 * 1000))}m`;
 }
 
+function formatWindowUsage(window: UsageWindow | undefined, now: number): string | undefined {
+	if (!window || !Number.isFinite(window.usedPercent)) return undefined;
+	const countdown = formatCountdown(window.resetsAt, now);
+	return `${Math.round(window.usedPercent)}%${countdown ? ` ${countdown}` : ""}`;
+}
+
 export function formatWeeklyUsage(
 	window: UsageWindow | undefined,
 	now = Date.now(),
 	availableResets?: number,
 	nextResetExpiresAt?: number,
 ): string | undefined {
-	if (!window || !Number.isFinite(window.usedPercent)) return undefined;
-	const percent = `${Math.round(window.usedPercent)}%`;
+	const usage = formatWindowUsage(window, now);
+	if (!usage) return undefined;
 	const expiry = formatCountdown(nextResetExpiresAt, now);
 	const resets =
 		typeof availableResets === "number" &&
@@ -205,8 +207,7 @@ export function formatWeeklyUsage(
 		availableResets > 0
 			? ` [${availableResets}${expiry ? ` ${expiry}` : ""}]`
 			: "";
-	const countdown = formatCountdown(window.resetsAt, now);
-	return `${percent}${countdown ? ` ${countdown}` : ""}${resets}`;
+	return usage + resets;
 }
 
 /** Positive means usage exceeds the allowance: 20% per local weekday, zero on weekends. */
@@ -246,6 +247,39 @@ export function weeklyPaceDelta(
 		cursor = end;
 	}
 	return Math.round(window.usedPercent - elapsedPercent) || 0;
+}
+
+export function renderSubscriptionUsage(
+	status: ReadyUsage | undefined,
+	loading: boolean,
+	theme: Pick<ExtensionContext["ui"]["theme"], "fg" | "style">,
+	now = Date.now(),
+): string {
+	const fiveHour = status?.windows.find((window) => window.durationSeconds === 5 * 60 * 60);
+	const weekly = status?.windows.find((window) => window.kind === "weekly");
+	const fiveHourUsage = formatWindowUsage(fiveHour, now);
+	const weeklyUsage = formatWeeklyUsage(
+		weekly,
+		now,
+		status?.availableResets,
+		status?.nextResetExpiresAt,
+	);
+	const parts: string[] = [];
+	if (fiveHourUsage) parts.push(theme.style(fiveHourUsage, { fg: FIVE_HOUR_USAGE_COLOR }));
+	if (weeklyUsage) {
+		const pace = weeklyPaceDelta(weekly, now);
+		const paceText =
+			pace == null
+				? ""
+				: theme.fg(pace > 0 ? "warning" : "success", ` [${pace > 0 ? "+" : ""}${pace}]`);
+		const percentEnd = weeklyUsage.indexOf("%") + 1;
+		parts.push(
+			theme.style(weeklyUsage.slice(0, percentEnd), { fg: WEEKLY_USAGE_COLOR }) +
+				paceText +
+				theme.style(weeklyUsage.slice(percentEnd), { fg: WEEKLY_USAGE_COLOR }),
+		);
+	}
+	return parts.join(" ") || (loading ? theme.fg("dim", "loading...") : "");
 }
 
 /** Native filesystem notifications, coalesced across editor saves and Git operations. */
@@ -301,9 +335,7 @@ export function watchGitRepository(
 
 export default function (pi: ExtensionAPI) {
 	let usageLoading = false;
-	let weeklyUsage: UsageWindow | undefined;
-	let availableResets: number | undefined;
-	let nextResetExpiresAt: number | undefined;
+	let readyUsage: ReadyUsage | undefined;
 	let requestFooterRender: (() => void) | undefined;
 	let invalidateStats: (() => void) | undefined;
 	let gitDelta: GitDelta | null = null;
@@ -324,25 +356,14 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on("subscription-usage/status/v1", (data) => {
 		const event = data as UsageStatus;
 		usageLoading = event.status === "loading";
-		if (usageLoading) {
-			requestFooterRender?.();
-			return;
-		}
-		availableResets = event.status === "ready" ? event.availableResets : undefined;
-		nextResetExpiresAt = event.status === "ready" ? event.nextResetExpiresAt : undefined;
-		weeklyUsage =
-			event.status === "ready"
-				? event.windows?.find((window) => window.kind === "weekly")
-				: undefined;
+		if (!usageLoading) readyUsage = event.status === "ready" ? event : undefined;
 		requestFooterRender?.();
 	});
 	pi.on("session_shutdown", () => {
 		stopRefresh();
 		requestFooterRender = undefined;
 		usageLoading = false;
-		weeklyUsage = undefined;
-		availableResets = undefined;
-		nextResetExpiresAt = undefined;
+		readyUsage = undefined;
 	});
 
 	// Serialize refreshes and coalesce filesystem/tool events.
@@ -472,25 +493,7 @@ export default function (pi: ExtensionAPI) {
 						? theme.fg("dim", `$${formatRate(inputRate)}/$${formatRate(outputRate)}`)
 						: "";
 					const fastText = fastEnabled ? theme.fg("warning", "fast") : "";
-					const usage = formatWeeklyUsage(
-						weeklyUsage,
-						Date.now(),
-						availableResets,
-						nextResetExpiresAt,
-					);
-					const pace = weeklyPaceDelta(weeklyUsage);
-					const paceText =
-						pace == null
-							? ""
-							: theme.fg(pace > 0 ? "warning" : "success", ` [${pace > 0 ? "+" : ""}${pace}]`);
-					const percentEnd = usage?.indexOf("%") ?? -1;
-					const usageText = usage
-						? theme.style(usage.slice(0, percentEnd + 1), { fg: WEEKLY_USAGE_COLOR }) +
-							paceText +
-							theme.style(usage.slice(percentEnd + 1), { fg: WEEKLY_USAGE_COLOR })
-						: usageLoading
-							? theme.fg("dim", "loading...")
-							: "";
+					const usageText = renderSubscriptionUsage(readyUsage, usageLoading, theme);
 					const modelDetails = [modelText, thinkingText, fastText, ratesText]
 						.filter(Boolean)
 						.join(" ");
