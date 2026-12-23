@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import { lstat, open } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { fastPrices } from "../fast-mode.ts";
 import { isOpenAIProvider } from "../shared/openai.ts";
 import type { UsageStatus, UsageWindow } from "../subscription-usage/src/data.ts";
@@ -90,14 +90,28 @@ function formatRate(rate: number | undefined): string {
 	return rate < 10 ? rate.toFixed(2) : rate.toFixed(0);
 }
 
+function homeRelativeCwd(cwd: string): string {
+	const home = homedir();
+	return cwd === home ? "~" : cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
+}
+
+const graphemes = new Intl.Segmenter();
+
+function compactCwd(display: string, repoName: string | undefined): string {
+	return (
+		repoName ||
+		display
+			.split("/")
+			.map((segment) => graphemes.segment(segment).containing(0)?.segment ?? "")
+			.join("/")
+	);
+}
+
 function displayCwd(
-	cwd: string,
+	display: string,
 	shortened: (text: string) => string,
 	normal: (text: string) => string,
 ): string {
-	const home = homedir();
-	const display =
-		cwd === home ? "~" : cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
 	const prefix = display.startsWith("~/") ? "~/" : display.startsWith("/") ? "/" : "";
 	const segments = display.slice(prefix.length).split("/").filter(Boolean);
 
@@ -339,6 +353,7 @@ export default function (pi: ExtensionAPI) {
 	let requestFooterRender: (() => void) | undefined;
 	let invalidateStats: (() => void) | undefined;
 	let gitDelta: GitDelta | null = null;
+	let repoName: string | undefined;
 	let gitRefreshVersion = 0;
 	let gitRefreshRunning = false;
 	let gitRefreshPending = false;
@@ -351,6 +366,8 @@ export default function (pi: ExtensionAPI) {
 		stopWatching = undefined;
 		gitRefreshPending = false;
 		gitRefreshVersion++;
+		gitDelta = null;
+		repoName = undefined;
 	}
 
 	pi.events.on("subscription-usage/status/v1", (data) => {
@@ -438,8 +455,12 @@ export default function (pi: ExtensionAPI) {
 			{ cwd: ctx.cwd, timeout: 5000 },
 		);
 		if (version !== watchVersion || !requestFooterRender || repo.code !== 0) return;
-		const [root, ...gitDirs] = repo.stdout.trim().split("\n");
-		if (root) stopWatching = watchGitRepository(root, gitDirs, () => void refreshGitDelta(ctx));
+		const [root, ...gitDirs] = repo.stdout.trimEnd().split("\n");
+		if (root) {
+			repoName = basename(root) || root;
+			stopWatching = watchGitRepository(root, gitDirs, () => void refreshGitDelta(ctx));
+			requestFooterRender();
+		}
 	}
 
 	pi.on("session_start", (_event, ctx) => {
@@ -449,6 +470,7 @@ export default function (pi: ExtensionAPI) {
 			const stats = sessionStatsReader(ctx);
 			invalidateStats = () => stats.invalidate();
 			const unsubscribe = footerData.onBranchChange(() => tui.requestRender());
+			const cwd = homeRelativeCwd(ctx.cwd);
 
 			return {
 				render(width: number): string[] {
@@ -460,7 +482,7 @@ export default function (pi: ExtensionAPI) {
 						? theme.fg(contextStatusColor, contextLabel)
 						: theme.fg("dim", contextLabel);
 					const cwdText = displayCwd(
-						ctx.cwd,
+						cwd,
 						(text) => theme.fg("dim", text),
 						(text) => theme.fg("accent", text),
 					);
@@ -472,35 +494,58 @@ export default function (pi: ExtensionAPI) {
 								.filter(Boolean)
 								.join(" ")
 						: "";
-					const divider = theme.fg("dim", "|");
-					const left = [cwdText, deltaText, contextText, theme.fg("dim", `$${cost.toFixed(2)}`)]
-						.filter(Boolean)
-						.join(` ${divider} `);
+					const divider = ` ${theme.fg("dim", "|")} `;
+					const costText = theme.fg("dim", `$${cost.toFixed(2)}`);
 
 					const model = ctx.model;
 					const fastEnabled = footerData.getExtensionStatuses().has("pi-gpt-fast-mode");
 					const rates = fastEnabled ? fastPrices(model?.id) : model?.cost;
 					const inputRate = rates?.input;
 					const outputRate = rates?.output;
-					const displayedModel = modelLabel(model?.provider, model?.id);
 					const modelText = theme.fg(
 						model ? priceColor(inputRate, outputRate) : "dim",
-						displayedModel,
+						modelLabel(model?.provider, model?.id) + (fastEnabled ? "+" : ""),
 					);
 					const thinkingLevel = model?.reasoning ? (ctx.thinkingLevel ?? "off") : "off";
 					const thinkingText = theme.fg(thinkingColor(thinkingLevel), thinkingLevel);
 					const ratesText = model
 						? theme.fg("dim", `$${formatRate(inputRate)}/$${formatRate(outputRate)}`)
 						: "";
-					const fastText = fastEnabled ? theme.fg("warning", "fast") : "";
 					const usageText = renderSubscriptionUsage(readyUsage, usageLoading, theme);
-					const modelDetails = [modelText, thinkingText, fastText, ratesText]
-						.filter(Boolean)
-						.join(" ");
-					const right = [modelDetails, usageText].filter(Boolean).join(" ");
-					const padding = " ".repeat(Math.max(2, width - visibleWidth(left) - visibleWidth(right)));
+					const joinLeft = (...parts: string[]) => parts.filter(Boolean).join(divider);
+					const joinRight = (...parts: string[]) => parts.filter(Boolean).join(" ");
+					const fit = (left: string, right: string) => {
+						const padding = width - visibleWidth(left) - visibleWidth(right);
+						return padding >= 2 ? left + " ".repeat(padding) + right : undefined;
+					};
+					const leftStats = joinLeft(deltaText, contextText);
+					const right = joinRight(modelText, thinkingText, usageText);
+					const leftWithCwd = joinLeft(cwdText, leftStats);
+					// Drop prices before shortening the path or hiding status details.
+					const wide =
+						fit(
+							joinLeft(leftWithCwd, costText),
+							joinRight(modelText, thinkingText, ratesText, usageText),
+						) ??
+						fit(joinLeft(leftWithCwd, costText), right) ??
+						fit(leftWithCwd, right);
+					if (wide !== undefined) return [wide];
 
-					return [truncateToWidth(left + padding + right, width)];
+					const compact = compactCwd(cwd, repoName);
+					const withCompactCwd = (left: string) => {
+						const budget =
+							width - visibleWidth(left) - visibleWidth(divider) - visibleWidth(right) - 2;
+						const path = budget > 0 ? truncateToWidth(compact, budget) : "";
+						return fit(joinLeft(path ? theme.fg("accent", path) : "", left), right);
+					};
+
+					return [
+						withCompactCwd(leftStats) ??
+							withCompactCwd(contextText) ??
+							fit(contextText, joinRight(modelText, thinkingText)) ??
+							fit(contextText, modelText) ??
+							truncateToWidth(modelText, width),
+					];
 				},
 				invalidate() {
 					stats.invalidate();

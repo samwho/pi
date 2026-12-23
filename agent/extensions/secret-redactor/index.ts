@@ -27,14 +27,14 @@ type Finding = {
 		start_column: number;
 		end_column: number;
 	};
-	// The raw secret when Betterleaks runs with --redact=0; never log it.
-	match: { value: string };
+	/** Raw scanner output; never log it. */
+	match: { full: string; value: string };
 };
 
 type ScanReport = {
 	schema_version: string;
-	scan: { state: string };
 	findings: Finding[];
+	scan: { state: string };
 };
 
 function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
@@ -46,10 +46,7 @@ function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
 				"--silent",
 				"--log-level",
 				"error",
-				// We need the raw match.value field to mask only that value rather than a
-				// rule's broader match (for example, `API_KEY=<value>`). It remains
-				// inside this process, is never logged, and is replaced before Pi sees
-				// the tool result.
+				// Keep match.value so only the secret is masked, not its surrounding syntax.
 				"--redact=0",
 				"--output=-",
 				"--exit-code",
@@ -63,33 +60,29 @@ function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
 		);
 
 		let stdout = "";
-		child.stdout.setEncoding("utf8");
-		child.stdout.on("data", (chunk: string) => {
+		child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
 			stdout += chunk;
 		});
 		child.on("error", reject);
-		// A scanner that exits early closes stdin before this process can finish
-		// writing. Handle that expected EPIPE instead of crashing Pi.
-		child.stdin.on("error", (error: NodeJS.ErrnoException) => {
-			if (error.code !== "EPIPE") reject(error);
-		});
+		// Handle EPIPE if the scanner closes stdin before reading all input.
+		child.stdin.on("error", reject);
 		child.on("close", (code) => {
 			if (code !== 0) {
-				reject(new Error(`Betterleaks exited with code ${code}`));
+				reject(new Error(`betterleaks exited with code ${code}`));
 				return;
 			}
 			try {
 				const report = JSON.parse(stdout) as ScanReport;
 				if (
-					report?.schema_version !== "1" ||
+					report.schema_version !== "1" ||
 					report.scan?.state !== "complete" ||
 					!Array.isArray(report.findings)
 				) {
-					throw new Error("Unsupported or incomplete Betterleaks report");
+					throw new Error("Unexpected scan report");
 				}
 				resolve(report.findings);
 			} catch {
-				reject(new Error("Betterleaks returned an invalid or incomplete JSON report"));
+				reject(new Error("betterleaks returned an invalid or incomplete report"));
 			}
 		});
 		child.stdin.end(text);
@@ -99,61 +92,50 @@ function scan(text: string, signal?: AbortSignal): Promise<Finding[]> {
 function mask(text: string, findings: Finding[]): string {
 	if (findings.length === 0) return text;
 
-	const lines = text.split("\n");
 	let offset = 0;
-	const lineOffsets = lines.map((line) => {
-		const start = offset;
+	const lines = text.split("\n").map((line) => {
+		const info = { offset, bytes: Buffer.from(line) };
 		offset += line.length + 1;
-		return start;
+		return info;
 	});
-
-	function offsetAt(line: number, bytes: number): number {
+	function offsetAt(line: number, byteOffset: number): number {
+		const info = lines[line - 1];
 		if (
-			!Number.isSafeInteger(line) ||
-			line < 1 ||
-			line > lines.length ||
-			!Number.isSafeInteger(bytes) ||
-			bytes < 0
+			!info ||
+			!Number.isInteger(byteOffset) ||
+			byteOffset < 0 ||
+			byteOffset > info.bytes.length ||
+			(info.bytes[byteOffset] & 0xc0) === 0x80
 		) {
-			throw new Error("Invalid Betterleaks finding location");
+			throw new Error("Invalid finding location");
 		}
-		// Betterleaks uses UTF-8 byte columns; JS string indices are UTF-16 offsets.
-		const utf8 = Buffer.from(lines[line - 1]);
-		if (bytes > utf8.length || (bytes < utf8.length && (utf8[bytes] & 0xc0) === 0x80)) {
-			throw new Error("Invalid Betterleaks finding column");
-		}
-		return lineOffsets[line - 1] + utf8.subarray(0, bytes).toString("utf8").length;
+		return info.offset + info.bytes.subarray(0, byteOffset).toString("utf8").length;
 	}
 
 	const ranges = findings.map(({ location, match }) => {
-		const { start_line, end_line, start_column, end_column } = location;
-		if (
-			!Number.isSafeInteger(start_column) ||
-			!Number.isSafeInteger(end_column) ||
-			start_column < 1 ||
-			end_column < 1 ||
-			typeof match.value !== "string" ||
-			!match.value
-		) {
-			throw new Error("Invalid Betterleaks finding");
-		}
-		const start = offsetAt(start_line, start_column - 1);
-		const end = offsetAt(end_line, end_column); // End column is inclusive.
-		if (end <= start) throw new Error("Invalid Betterleaks finding range");
+		// Betterleaks uses 1-based UTF-8 byte columns with an inclusive end.
+		const start = offsetAt(location.start_line, location.start_column - 1);
+		const end = offsetAt(location.end_line, location.end_column);
+		if (end <= start || !match.full || !match.value) throw new Error("Invalid finding");
 
-		// For decoded or ambiguous matches, mask the entire reported source span.
-		const source = text.slice(start, end);
-		const index = source.indexOf(match.value);
-		if (index === -1 || index !== source.lastIndexOf(match.value)) return { start, end };
-		const secretStart = start + index;
-		return { start: secretStart, end: secretStart + match.value.length };
+		// Narrow only an exact source match with an unambiguous secret. For a
+		// decoded finding, the reported range covers the encoded source instead.
+		if (text.slice(start, end) === match.full) {
+			const index = match.full.indexOf(match.value);
+			if (index !== -1 && index === match.full.lastIndexOf(match.value)) {
+				return { start: start + index, end: start + index + match.value.length };
+			}
+		}
+		return { start, end };
 	});
 
 	let result = text;
 	for (const { start, end } of ranges) {
-		// Keep line breaks and UTF-16 offsets intact, including in overlapping ranges.
-		const replacement = text.slice(start, end).replace(/[^\r\n]/g, "*");
-		result = result.slice(0, start) + replacement + result.slice(end);
+		// Preserve line breaks and UTF-16 offsets, even for overlapping findings.
+		result =
+			result.slice(0, start) +
+			result.slice(start, end).replace(/[^\r\n]/g, "*") +
+			result.slice(end);
 	}
 	return result;
 }
