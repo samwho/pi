@@ -378,7 +378,10 @@ export function renderTool(
 			truncateToWidth(styledPattern, patternWidth, theme.fg("muted", "…")) +
 			theme.fg("muted", " · ") +
 			stylePath(pathLabel(args.path ?? ".", env.cwd, pathWidth), theme);
-	} else if ((view.name === "read" || view.name === "write") && typeof args.path === "string") {
+	} else if (
+		(view.name === "read" || view.name === "write" || view.name === "edit") &&
+		typeof args.path === "string"
+	) {
 		const missing =
 			view.name === "read" &&
 			view.complete &&

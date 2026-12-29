@@ -20,7 +20,7 @@ function setup(name: string) {
 	const stream = vi.fn().mockReturnValue([done("Find\nfiles")]);
 	const session = {
 		mode: "tui",
-		modelRegistry: { find: () => ({}), stream },
+		modelRegistry: { find: vi.fn(() => ({})), stream },
 		sessionManager: {
 			getBranch: () => [
 				{ type: "message", message: { role: "user", content: "Locate tests" } },
@@ -78,15 +78,16 @@ function setup(name: string) {
 			.join("\n")
 			.trim();
 	}
-	return { show, stream, context };
+	return { show, stream, context, find: session.modelRegistry.find };
 }
 
 it.each([
 	["bash", "cd tests\nls"],
 	["codemode", "x".repeat(121)],
 ])("summarizes %s once and preserves expansion", async (name, code) => {
-	const { show, stream, context } = setup(name);
+	const { show, stream, context, find } = setup(name);
 	expect(show(code)).toContain("…");
+	expect(find).toHaveBeenCalledWith("openai-codex", "gpt-6-luna");
 	await vi.waitFor(() => expect(context.invalidate).toHaveBeenCalled());
 	context.isPartial = false;
 	expect(show(code)).toContain("Find files");
@@ -146,7 +147,7 @@ it("summarizes even short bash commands", async () => {
 	expect(stream).toHaveBeenCalledTimes(1);
 });
 
-it("renders partial text before Luna finishes even after the tool exits", async () => {
+it("renders partial text before the summary finishes even after the tool exits", async () => {
 	const { show, stream, context } = setup("bash");
 	let finish!: () => void;
 	const gate = new Promise<void>((resolve) => {

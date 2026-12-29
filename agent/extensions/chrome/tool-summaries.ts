@@ -70,7 +70,7 @@ function summaryLine(response: import("@earendil-works/pi-ai").AssistantMessage)
 	const line = stripTerminalSequences(text)
 		.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
 		.trim();
-	// Luna sometimes returns the same phrase twice, even across text blocks.
+	// The model sometimes returns the same phrase twice, even across text blocks.
 	const middle = Math.floor(line.length / 2);
 	if (line[middle] === " " && line.slice(0, middle) === line.slice(middle + 1))
 		return line.slice(0, middle);
