@@ -19,6 +19,8 @@ import { installToolGrouping } from "./tool-layout.ts";
 import { installBashUsage } from "./bash-usage.ts";
 import { clearCloudNames } from "./formatters/cloud.ts";
 
+import { createToolSummaries } from "./tool-summaries.ts";
+
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const EMPTY = { render: () => [] as string[], invalidate() {} };
 const STATS_ENTRY = "chrome-tool-stats/v1";
@@ -36,6 +38,7 @@ export default function chrome(pi: ExtensionAPI): void {
 	registerWelcomeHeader(pi);
 	const stopGrouping = installToolGrouping();
 	const bashUsage = installBashUsage(pi);
+	const describe = createToolSummaries(pi);
 	// Consecutive thinking summaries stay visible as one naturally wrapping paragraph.
 	// This changes display only, including streamed and restored thinking runs.
 	pi.registerMarkdownTransformer(
@@ -271,6 +274,7 @@ export default function chrome(pi: ExtensionAPI): void {
 			else pending.delete(context.toolCallId);
 			// Rendering is deferred until both slots have updated shared row state.
 			const state = context.state as RowState;
+			const description = describe(name, record(args), context);
 			const shellRows = (state.shellRows ??= new Map());
 			if (context.isPartial && context.executionStarted) state.startedAt ??= performance.now();
 			if (!context.isPartial && state.startedAt !== undefined)
@@ -279,6 +283,11 @@ export default function chrome(pi: ExtensionAPI): void {
 				() => ({
 					id: context.toolCallId,
 					name,
+					description,
+					expandHint:
+						description && !context.expanded
+							? context.keyHint("app.tools.expand", "to expand")
+							: undefined,
 					args,
 					status: context.isPartial ? "running" : context.isError ? "error" : "success",
 					complete: context.argsComplete || context.executionStarted || !context.isPartial,

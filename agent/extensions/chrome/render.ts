@@ -35,6 +35,8 @@ export type ToolView = {
 	complete: boolean;
 	error?: string;
 	argumentsUnavailable?: boolean;
+	description?: string;
+	expandHint?: string;
 	startedAt?: number;
 	durationMs?: number;
 	stats?: ResultStats;
@@ -340,13 +342,11 @@ export function renderTool(
 	}
 	// Reserve the trailing metadata first, then share the remaining subject
 	// width between a search pattern and its path. Neither can crowd out stats.
+	// The group paints its age after layout. Leave space for " just now ".
+	const headingWidth = (env.width ?? Infinity) - indent - (view.description ? 10 : 0);
 	const subjectWidth = Math.max(
 		0,
-		(env.width ?? Infinity) -
-			indent -
-			visibleWidth(prefix) -
-			1 -
-			(detail ? visibleWidth(detail) + 3 : 0),
+		headingWidth - visibleWidth(prefix) - 1 - (detail ? visibleWidth(detail) + 3 : 0),
 	);
 	const remaining = Math.max(0, subjectWidth - (range ? visibleWidth(range) + 3 : 0));
 	const search = view.name === "grep" || view.name === "find";
@@ -357,8 +357,10 @@ export function renderTool(
 		? Math.min(visibleWidth(inline(args.pattern)), Math.max(0, remaining - 3 - pathReserve))
 		: 0;
 	const pathWidth = Math.max(0, remaining - (search ? patternWidth + 3 : 0));
+	const below = view.description && visibleWidth(view.description) > subjectWidth;
 	const subject =
-		(savedSubject ??
+		((below ? undefined : view.description) ??
+			savedSubject ??
 			(customCall?.subject !== undefined
 				? inline(customCall.subject)
 				: target(view.name, view.args, env.cwd, pathWidth))) ||
@@ -395,7 +397,7 @@ export function renderTool(
 	const separator = theme.fg("muted", " · ");
 	let title = `${prefix}${subject ? ` ${styledSubject}` : ""}${detail ? separator + detail : ""}`;
 	if (view.name === "bash" && view.status === "running") {
-		let statBudget = (env.width ?? Infinity) - indent - visibleWidth(title);
+		let statBudget = headingWidth - visibleWidth(title);
 		for (const stat of usageLabels(env.bashUsage(view.id))) {
 			const width = visibleWidth(separator) + visibleWidth(stat.label);
 			if (width > statBudget) continue;
@@ -403,9 +405,17 @@ export function renderTool(
 			statBudget -= width;
 		}
 	}
+	if (view.expandHint && visibleWidth(title + separator + view.expandHint) <= headingWidth)
+		title += separator + view.expandHint;
 	const lines: Line[] = [{ text: title, indent }];
+	if (below && view.description)
+		lines.push({ text: theme.fg("accent", view.description), indent: indent + 2, wrap: true });
 	const command = record(view.args).command;
-	if (typeof command === "string" && (view.name === "bash" || view.name === "powershell")) {
+	if (
+		(!view.description || env.expanded) &&
+		typeof command === "string" &&
+		(view.name === "bash" || view.name === "powershell")
+	) {
 		const source = clean(command);
 		const highlighted =
 			view.name === "bash"
@@ -423,6 +433,12 @@ export function renderTool(
 		lines.push(...highlighted.map((text) => ({ text, indent: indent + 2, wrap: true })));
 	}
 	if (view.name === "codemode") {
+		if (env.expanded && view.status === "running" && typeof args.code === "string")
+			lines.push(
+				...clean(args.code)
+					.split("\n")
+					.map((text) => ({ text, indent: indent + 2, wrap: true })),
+			);
 		for (const child of env.children(view))
 			lines.push(...renderTool(child, env, indent + 2, branch));
 	}
