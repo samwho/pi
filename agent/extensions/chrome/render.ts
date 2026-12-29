@@ -36,7 +36,6 @@ export type ToolView = {
 	error?: string;
 	argumentsUnavailable?: boolean;
 	description?: string;
-	expandHint?: string;
 	startedAt?: number;
 	durationMs?: number;
 	stats?: ResultStats;
@@ -379,10 +378,16 @@ export function renderTool(
 			truncateToWidth(styledPattern, patternWidth, theme.fg("muted", "…")) +
 			theme.fg("muted", " · ") +
 			stylePath(pathLabel(args.path ?? ".", env.cwd, pathWidth), theme);
-	} else if (view.name === "read" && typeof args.path === "string") {
+	} else if ((view.name === "read" || view.name === "write") && typeof args.path === "string") {
 		const missing =
-			view.complete && env.highlighting.missing(args.path, env.cwd, view.id, env.invalidate);
-		styledSubject = stylePath(subject, theme, missing);
+			view.name === "read" &&
+			view.complete &&
+			env.highlighting.missing(args.path, env.cwd, view.id, env.invalidate);
+		// Middle truncation can remove the slash immediately before the filename.
+		const filenameStart = Math.max(subject.lastIndexOf("/"), subject.lastIndexOf("…")) + 1;
+		styledSubject =
+			theme.fg("muted", subject.slice(0, filenameStart)) +
+			theme.fg(missing ? "error" : "accent", subject.slice(filenameStart));
 		if (range) {
 			const blue = parseColor(theme.appearance === "light" ? "#0969da" : "#79b8ff");
 			const [start, end] = range.split("–");
@@ -405,8 +410,6 @@ export function renderTool(
 			statBudget -= width;
 		}
 	}
-	if (view.expandHint && visibleWidth(title + separator + view.expandHint) <= headingWidth)
-		title += separator + view.expandHint;
 	const lines: Line[] = [{ text: title, indent }];
 	if (below && view.description)
 		lines.push({ text: theme.fg("accent", view.description), indent: indent + 2, wrap: true });

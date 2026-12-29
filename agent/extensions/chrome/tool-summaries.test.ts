@@ -10,13 +10,17 @@ vi.mock("./bash-usage.ts", () => ({
 }));
 vi.mock("./tool-layout.ts", () => ({ installToolGrouping: () => () => {}, CHROME_TOOL: Symbol() }));
 
+function message(...parts: string[]) {
+	return { content: parts.map((text) => ({ type: "text", text })) };
+}
+function done(...parts: string[]) {
+	return { type: "done", reason: "stop", message: message(...parts) };
+}
 function setup(name: string) {
-	const complete = vi
-		.fn()
-		.mockResolvedValue({ stopReason: "stop", content: [{ type: "text", text: "Find\nfiles" }] });
+	const stream = vi.fn().mockReturnValue([done("Find\nfiles")]);
 	const session = {
 		mode: "tui",
-		modelRegistry: { find: () => ({}), complete },
+		modelRegistry: { find: () => ({}), stream },
 		sessionManager: {
 			getBranch: () => [
 				{ type: "message", message: { role: "user", content: "Locate tests" } },
@@ -70,63 +74,117 @@ function setup(name: string) {
 			context as unknown as Parameters<typeof render>[2],
 		)
 			.render(width)
-			.map((line) => line.trim())
+			.map((line) => line.trimEnd())
 			.join("\n")
 			.trim();
 	}
-	return { show, complete, context };
+	return { show, stream, context };
 }
 
 it.each([
 	["bash", "cd tests\nls"],
 	["codemode", "x".repeat(121)],
 ])("summarizes %s once and preserves expansion", async (name, code) => {
-	const { show, complete, context } = setup(name);
+	const { show, stream, context } = setup(name);
 	expect(show(code)).toContain("…");
 	await vi.waitFor(() => expect(context.invalidate).toHaveBeenCalled());
 	context.isPartial = false;
 	expect(show(code)).toContain("Find files");
+	expect(show(code)).not.toContain("expand");
 	context.expanded = true;
-	expect(show(code)).toContain(code);
-	expect(complete).toHaveBeenCalledTimes(1);
-	const input = complete.mock.calls[0][1].messages[0].content;
+	expect(show(code).replaceAll("\n  ", "\n")).toContain(code);
+	expect(stream).toHaveBeenCalledTimes(1);
+	expect(stream.mock.calls[0][2]).toMatchObject({
+		reasoningEffort: "low",
+		serviceTier: "priority",
+	});
+	const input = stream.mock.calls[0][1].messages[0].content;
 	expect(input).toContain("Locate tests");
 	expect(input).toContain("Checking now");
 	expect(input).not.toContain("private");
 });
 
 it.each(["bash", "codemode"])("keeps the entire %s description on resize", async (name) => {
-	const { show, complete, context } = setup(name);
+	const { show, stream, context } = setup(name);
 	const description =
 		"List the 10 longest TypeScript files in the extensions directory by line count";
-	complete.mockResolvedValueOnce({
-		stopReason: "stop",
-		content: [{ type: "text", text: description }],
-	});
+	stream.mockReturnValueOnce([done(description)]);
 	const code = "cd tests\nls";
 	show(code);
 	await vi.waitFor(() => expect(context.invalidate).toHaveBeenCalled());
 	context.isPartial = false;
 	const [heading, ...rest] = show(code, 55).split("\n");
 	expect(heading).not.toContain("List");
-	expect(rest.join(" ")).toBe(description);
+	for (const line of rest) expect(line).toMatch(/^  \S/);
+	expect(rest.map((line) => line.slice(2)).join(" ")).toBe(description);
 	expect(show(code, 180).split("\n")[0]).toContain(description);
-	expect(complete).toHaveBeenCalledTimes(1);
+	expect(stream).toHaveBeenCalledTimes(1);
 });
 
-it("skips short commands, replay and incomplete input", () => {
-	const { show, complete, context } = setup("bash");
-	expect(show("ls\n")).toContain("ls");
+it.each([" ", "\n", "blocks"])(
+	"collapses a repeated summary separated by %j",
+	async (separator) => {
+		const { show, stream, context } = setup("bash");
+		const phrase = "Commit and push Chrome summary rendering changes to origin/main";
+		const parts = separator === "blocks" ? [phrase, phrase] : [phrase + separator + phrase];
+		stream.mockReturnValueOnce([done(...parts)]);
+		const code = "git commit\ngit push";
+		show(code);
+		await vi.waitFor(() => expect(context.invalidate).toHaveBeenCalled());
+		context.isPartial = false;
+		const output = show(code, 150);
+		expect(output.split(phrase)).toHaveLength(2);
+		expect(output.split("\n")[0]).toContain(phrase);
+	},
+);
+
+it("summarizes even short bash commands", async () => {
+	const { show, stream, context } = setup("bash");
+	show("ls");
+	await vi.waitFor(() => expect(context.invalidate).toHaveBeenCalled());
+	expect(show("ls")).toContain("Find files");
+	expect(stream).toHaveBeenCalledTimes(1);
+});
+
+it("renders partial text before Luna finishes even after the tool exits", async () => {
+	const { show, stream, context } = setup("bash");
+	let finish!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	async function* events() {
+		yield { type: "text_delta", partial: message("Find") };
+		await gate;
+		yield done("Find files");
+	}
+	stream.mockReturnValueOnce(events());
+	show("ls");
+	context.isPartial = false;
+	await vi.waitFor(() => expect(show("ls")).toContain("Find"));
+	expect(show("ls")).not.toContain("Find files");
+	finish();
+	await vi.waitFor(() => expect(show("ls")).toContain("Find files"));
+	expect(context.invalidate).toHaveBeenCalledTimes(2);
+});
+it("still skips short codemode calls", () => {
+	const { show, stream } = setup("codemode");
+	show("return 1");
+	expect(stream).not.toHaveBeenCalled();
+});
+
+it("skips empty commands, replay and incomplete input", () => {
+	const { show, stream, context } = setup("bash");
+	show("  ");
 	context.executionStarted = false;
 	show("cd tests\nls");
 	context.isPartial = false;
 	expect(show("cd tests\nls")).toContain("cd tests");
-	expect(complete).not.toHaveBeenCalled();
+	expect(stream).not.toHaveBeenCalled();
 });
 
 it("restores native rendering on failure", async () => {
-	const { show, complete, context } = setup("bash");
-	complete.mockRejectedValueOnce(new Error("offline"));
+	const { show, stream, context } = setup("bash");
+	stream.mockReturnValueOnce([{ type: "error" }]);
 	show("cd tests\nls");
 	await vi.waitFor(() => expect(context.invalidate).toHaveBeenCalled());
 	expect(show("cd tests\nls")).toContain("cd tests");

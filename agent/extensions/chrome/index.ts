@@ -284,10 +284,6 @@ export default function chrome(pi: ExtensionAPI): void {
 					id: context.toolCallId,
 					name,
 					description,
-					expandHint:
-						description && !context.expanded
-							? context.keyHint("app.tools.expand", "to expand")
-							: undefined,
 					args,
 					status: context.isPartial ? "running" : context.isError ? "error" : "success",
 					complete: context.argsComplete || context.executionStarted || !context.isPartial,

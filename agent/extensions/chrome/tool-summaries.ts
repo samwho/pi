@@ -28,28 +28,53 @@ function recentConversation(ctx: ExtensionContext) {
 	return history;
 }
 
-async function summarize(ctx: ExtensionContext, tool: string, code: string, signal: AbortSignal) {
+async function summarize(
+	ctx: ExtensionContext,
+	tool: string,
+	code: string,
+	signal: AbortSignal,
+	update: (line: string | null) => void,
+) {
 	const model = ctx.modelRegistry.find("openai-codex", "gpt-6-luna");
 	if (!model) return null;
 	const content = JSON.stringify({ conversation: recentConversation(ctx), tool, code });
-	const response = await ctx.modelRegistry.complete(
+	const stream = ctx.modelRegistry.stream(
 		model,
 		{
 			systemPrompt: prompt,
 			messages: [{ role: "user", content, timestamp: Date.now() }],
 		},
-		{ signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), cacheRetention: "none" },
+		{
+			signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+			cacheRetention: "none",
+			reasoningEffort: "low",
+			serviceTier: "priority",
+		},
 	);
-	if (response.stopReason !== "stop") return null;
+	for await (const event of stream) {
+		if (event.type === "error") return null;
+		if (event.type === "done") return event.reason === "stop" ? summaryLine(event.message) : null;
+		if (event.type === "text_delta") {
+			const line = summaryLine(event.partial);
+			if (line) update(line);
+		}
+	}
+	return null;
+}
+
+function summaryLine(response: import("@earendil-works/pi-ai").AssistantMessage) {
 	const text = response.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
 		.join(" ");
-	return (
-		stripTerminalSequences(text)
-			.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-			.trim() || null
-	);
+	const line = stripTerminalSequences(text)
+		.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+		.trim();
+	// Luna sometimes returns the same phrase twice, even across text blocks.
+	const middle = Math.floor(line.length / 2);
+	if (line[middle] === " " && line.slice(0, middle) === line.slice(middle + 1))
+		return line.slice(0, middle);
+	return line || null;
 }
 
 export function createToolSummaries(pi: ExtensionAPI) {
@@ -76,18 +101,23 @@ export function createToolSummaries(pi: ExtensionAPI) {
 		if (!context.executionStarted && !context.isPartial) return;
 		const source = args[name === "bash" ? "command" : "code"];
 		const code = typeof source === "string" ? source.trim() : "";
-		if (code.length > 32000 || (code.length <= 120 && !code.includes("\n"))) return;
+		if (!code) return;
+		if (
+			name === "codemode" &&
+			(code.length > 32000 || (code.length <= 120 && !code.includes("\n")))
+		)
+			return;
 		if (!context.executionStarted) return "…";
 
 		const row: { summary: string | null } = { summary: "…" };
 		rows.set(context.state, row);
 		const { signal } = controller;
-		void summarize(session, name, code, signal)
-			.catch(() => null)
-			.then((summary) => {
-				row.summary = summary;
-				if (!signal.aborted) context.invalidate();
-			});
+		const update = (summary: string | null) => {
+			if (signal.aborted || row.summary === summary) return;
+			row.summary = summary;
+			context.invalidate();
+		};
+		void summarize(session, name, code, signal, update).then(update, () => update(null));
 		return "…";
 	};
 }
